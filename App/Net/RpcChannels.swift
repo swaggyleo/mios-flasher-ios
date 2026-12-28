@@ -89,7 +89,7 @@ final class UdpRpcChannel: RpcChannel {
     var label: String { "UDP \(channel.port)" }
 
     private static let normalTimeout: TimeInterval = 0.75
-    private static let flashTimeout: TimeInterval = 2.8
+    private static let flashTimeout: TimeInterval = 4.0
 
     init(host: String, port: UInt16 = UInt16(MthClient.defaultPort), attempts: Int = 5) {
         channel = NWChannel(host: host, port: port, useUDP: true)

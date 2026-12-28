@@ -29,24 +29,24 @@ if ! command -v xcodegen >/dev/null 2>&1; then
 fi
 xcodebuild -version
 
-APK_URL="https://github.com/ampm801031-ux/ninebot-tft-miui-firmware/releases/download/v1.6.5/miosflasher_v1.6.5.apk"
-APK_SHA256="10e08fc8f4f8fbbc03d38a00b12a06fab513d309c761308e2a23b044a8d14b6a"
+APK_URL="https://github.com/ampm801031-ux/ninebot-tft-miui-firmware/releases/download/v1.7.1/miosflasher_v1.7.1.apk"
+APK_SHA256="23cd83b41c8bf2c90d6878ed9ec08c1c98cfa33efe4446995211305c5b1bd71d"
 ASSET_SUMS="$(cat <<'SUMS'
-7a0cba320f928dc5d0cdc5b36ca7c8ef03cbc5890dc847d625c4c6dfd9bfa3ed  App/Resources/mios-tft.bin
+d150fbf27ffccf94c002f0da34424456d1d4e997369b519f3092e631f6bf8eef  App/Resources/mios-tft.bin
 5e1ad2ce64c94f03183f2679c8ab5abc6c83dca2040d34332291b1be55db0a6a  App/Resources/Stock_TFT_2.5.15_FullAB_Rollback.bin
-e80ea5e6d96458d6ef809e499b2cd52168902905ed93574c370896fc480f5860  App/Resources/eva_system01.ntm
+e4f666bf547a337b6cd5f41b49931e2565b7b68d234b0590ca296d9dee9ba2ae  App/Resources/eva_system01.ntm
 ba476951b4cdb0fc5dbadf4d528b89354e91f66129dd672a3a47207de6c5fc71  App/Resources/bmw_id8.ntm
 422d723a6f079c358e5a325cbe1919559d1780c13b4090e8a6d898f03e87c565  App/Resources/ktm_track_big.ntm
-73e8eac8f5a917b805d7e597a60b93c493f5386ce80bf4c7a3b2daa2106a2111  App/Resources/xiaomi_os.ntm
+d20ff38a8a3e098bbc0066a6718031218421d859d4eeade8c3e95005c401bf05  App/Resources/xiaomi_os.ntm
 SUMS
 )"
 
 mkdir -p App/Resources
 if printf '%s\n' "$ASSET_SUMS" | shasum -a 256 -c - >/dev/null 2>&1; then
-  echo "==> 本地 v1.6.5 固件与主题资源校验通过，跳过下载"
+  echo "==> 本地 v1.7.1 固件与主题资源校验通过，跳过下载"
 else
-  echo "==> 下载上游 v1.6.5 APK 并提取内置资源..."
-  TMP_APK="/tmp/miosflasher_v1.6.5.apk"
+  echo "==> 下载上游 v1.7.1 APK 并提取内置资源..."
+  TMP_APK="/tmp/miosflasher_v1.7.1.apk"
   curl -fL --retry 3 -o "$TMP_APK" "$APK_URL"
   echo "${APK_SHA256}  ${TMP_APK}" | shasum -a 256 -c -
   unzip -j -o "$TMP_APK" 'assets/*' -d App/Resources >/dev/null

@@ -14,6 +14,8 @@ public final class MthClient {
     public static let maxReconcileAttempts = 2   // 重新对齐上传会话
     public static let maxFullCrcAttempts = 2     // 整包 CRC 重试（整包重传）
     public static let maxCatalogAttempts = 3     // UDP 分页目录尝试次数
+    public static let rangeCapMinDah = 100       // 智能续航 v2 最小标称容量 10.0 Ah
+    public static let rangeCapMaxDah = 2500      // 智能续航 v2 最大标称容量 250.0 Ah
 
     public enum Op: UInt8 {
         case hello = 1
@@ -26,18 +28,39 @@ public final class MthClient {
         case delete = 33
         case fsStat = 48
         case fsList = 49
+        case rangeGet = 64
+        case rangeSet = 65
     }
 
     public struct SlotInfo: Identifiable {
         public let slot: Int
         public let used: Bool
         public let flags: Int
+        public let verified: Bool
         public let size: Int
         public let crc32: UInt32
         public let slug: String
         public let title: String
         public var id: Int { slot }
         public var isBuiltin: Bool { slot == MthClient.builtinSlot }
+
+        public init(slot: Int,
+                    used: Bool,
+                    flags: Int,
+                    verified: Bool = true,
+                    size: Int,
+                    crc32: UInt32,
+                    slug: String,
+                    title: String) {
+            self.slot = slot
+            self.used = used
+            self.flags = flags
+            self.verified = verified
+            self.size = size
+            self.crc32 = crc32
+            self.slug = slug
+            self.title = title
+        }
     }
 
     public struct Catalog {
@@ -109,7 +132,7 @@ public final class MthClient {
                      timeout: TimeInterval? = nil) throws -> [UInt8] {
         let reqId = nextReqId()
         let packet = buildPacket(op: op, slot: slot, reqId: reqId, offset: offset, length: length, crc32: crc32, payload: payload)
-        let effectiveTimeout = timeout ?? (MthHeader.isFlashOp(op.rawValue) ? 14.0 : 3.0)
+        let effectiveTimeout = timeout ?? (MthHeader.isFlashOp(op.rawValue) ? 20.0 : 3.0)
         // 通道负责丢弃不匹配包并在截止时间内重试（UDP 5 次 / TCP 排空错位帧），
         // 与 Android 的 udpExchangeWithReqId 行为一致；这里不再整体重发，
         // 否则会在车机已处理请求时制造重复包并加剧流错位。
@@ -167,12 +190,13 @@ public final class MthClient {
             let base = index * 64 + 24
             let used = Int(listResponse[base]) != 0
             let flags = Int(listResponse[base + 1])
+            let verified = (listResponse[base + 3] & 1) != 0
             let size = Int(listResponse.i32le(at: base + 4))
             let crc = listResponse.u32le(at: base + 8)
             let slug = MthClient.boundedCString(listResponse.slice((base + 12)..<(base + 32))) ?? ""
             let titleRaw = MthClient.boundedCString(listResponse.slice((base + 32)..<(base + 64)))
             let title = (titleRaw == nil || titleRaw!.isEmpty) ? "slot_\(index)" : titleRaw!
-            slots.append(SlotInfo(slot: index, used: used, flags: flags, size: size, crc32: crc, slug: slug, title: title))
+            slots.append(SlotInfo(slot: index, used: used, flags: flags, verified: verified, size: size, crc32: crc, slug: slug, title: title))
         }
         return Catalog(activeSlot: activeSlot, activeState: activeState, seq: seq, maxThemeBytes: helloInfo.maxThemeBytes, slots: slots)
     }
@@ -474,5 +498,102 @@ extension MthClient {
             offset += count
         }
         throw NinebotError.transport("目录超过 64 页，无法完整显示")
+    }
+}
+
+// MARK: - Smart Range v2 (MTH_OP_RANGE_GET = 64 / MTH_OP_RANGE_SET = 65)
+
+extension MthClient {
+    public struct SmartRangeStatus: Equatable {
+        public let capacityDah: Int
+        public let state: Int
+        public let flags: Int
+        public let qEff01mAh: Int
+        public let cEffDah: Int
+        public let fullRangeDkm: Int
+        public let dispRangeDkm: Int
+        public let targetRangeDkm: Int
+        public let stockRangeDkm: Int
+        public let learnedMaturityDkm: Int
+        public let ambientTempC: Int
+        public let lifetimeKm: UInt32
+        public let liveVoltCv: Int
+        public let reservePctX4: Int
+        public let coldWeightPct: Int
+        public let seq: UInt32
+
+        public var isEnabled: Bool { capacityDah >= MthClient.rangeCapMinDah && state > 0 }
+        public var isProxyPv: Bool { (flags & 1) != 0 }
+        public var isTempValid: Bool { (flags & 2) != 0 && ambientTempC > -1000 }
+        public var isLiveVoltOk: Bool { (flags & 4) != 0 }
+        public var isLiveCurrOk: Bool { (flags & 8) != 0 }
+        public var isCharging: Bool { (flags & 16) != 0 }
+    }
+
+    public static func parseSmartRangePayload(_ response: [UInt8]) throws -> SmartRangeStatus {
+        let payloadLen = Int(response.i32le(at: 16))
+        guard payloadLen >= 32, response.count >= 56 else {
+            throw NinebotError.transport("智能续航状态返回长度异常 (\(response.count) B)")
+        }
+        let base = 24
+        let capacityDah = response.u16le(at: base)
+        let state = Int(response[base + 2])
+        let flags = Int(response[base + 3])
+        let qEff01mAh = response.u16le(at: base + 4)
+        let cEffDah = response.u16le(at: base + 6)
+        let fullRangeDkm = response.u16le(at: base + 8)
+        let dispRangeDkm = response.u16le(at: base + 10)
+        let targetRangeDkm = response.u16le(at: base + 12)
+        let stockRangeDkm = response.u16le(at: base + 14)
+        let learnedMaturityDkm = response.u16le(at: base + 16)
+        let ambientTempC = Int(Int16(bitPattern: UInt16(truncatingIfNeeded: response.u16le(at: base + 18))))
+        let lifetimeKm = response.u32le(at: base + 20)
+        let liveVoltCv = response.u16le(at: base + 24)
+        let reservePctX4 = Int(response[base + 26])
+        let coldWeightPct = Int(response[base + 27])
+        let seq = response.u32le(at: base + 28)
+
+        return SmartRangeStatus(
+            capacityDah: capacityDah,
+            state: state,
+            flags: flags,
+            qEff01mAh: qEff01mAh,
+            cEffDah: cEffDah,
+            fullRangeDkm: fullRangeDkm,
+            dispRangeDkm: dispRangeDkm,
+            targetRangeDkm: targetRangeDkm,
+            stockRangeDkm: stockRangeDkm,
+            learnedMaturityDkm: learnedMaturityDkm,
+            ambientTempC: ambientTempC,
+            lifetimeKm: lifetimeKm,
+            liveVoltCv: liveVoltCv,
+            reservePctX4: reservePctX4,
+            coldWeightPct: coldWeightPct,
+            seq: seq
+        )
+    }
+
+    /// Returns `nil` when the connected dashboard firmware does not implement `MTH_OP_RANGE_GET (0x40)`.
+    public func smartRangeStatus() throws -> SmartRangeStatus? {
+        do {
+            let response = try rpc(.rangeGet, slot: 0)
+            return try MthClient.parseSmartRangePayload(response)
+        } catch let error as MthStatusError where error.status == 1 {
+            return nil
+        }
+    }
+
+    /// Configures Smart Range v2 (`capacityDah = 0` disables and restores stock range;
+    /// `100...2500` enables with `10.0...250.0 Ah`).
+    public func configureSmartRange(capacityDah: Int, resetLearning: Bool = false) throws -> SmartRangeStatus {
+        guard capacityDah == 0 || (MthClient.rangeCapMinDah...MthClient.rangeCapMaxDah).contains(capacityDah) else {
+            throw NinebotError.validation("电池容量需在 10.0 ~ 250.0 Ah 之间")
+        }
+        do {
+            let response = try rpc(.rangeSet, slot: resetLearning ? 1 : 0, offset: capacityDah)
+            return try MthClient.parseSmartRangePayload(response)
+        } catch let error as MthStatusError where error.status == 1 {
+            throw NinebotError.validation("当前车机固件暂不支持智能续航 v2 接口 (0x41)，请先在卡片 ③ 升级至本版最新 mios-tft 固件")
+        }
     }
 }

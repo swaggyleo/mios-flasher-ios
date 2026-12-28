@@ -1,10 +1,10 @@
 # MIOS Flasher · iOS（九号 TFT 2.5.15「米系」仪表固件 / 主题刷写器）
 
-## 1.6.5 Build 18 · 全屏主题管理与大主题稳态版
+## 1.7.1 Build 21 · 智能续航 v2 与主题固件同步版
 
-基于已实车验证的 iOS 1.6.4 Build 17，同步升级至 [MiOS 1.6.5](https://github.com/ampm801031-ux/ninebot-tft-miui-firmware/releases/tag/v1.6.5) 固件与全套四款内置主题包（均接入独立一级菜单「主题管理」）。完整保留 1.6.4 的 `/data` 只读容量与残留清理、主线程防冻死、UDP 5 次重试及 4s 切槽目录对账兜底。
+同步升级至 [MiOS 1.7.1](https://github.com/ampm801031-ux/ninebot-tft-miui-firmware/releases/tag/v1.7.1) 固件及新版内置主题包（`xiaomi_os.ntm`、`eva_system01.ntm`），新增 16869「智能续航 v2」（`MTH_OP_RANGE_GET 0x40` / `MTH_OP_RANGE_SET 0x41`）容量写入、学习诊断、重置与恢复原厂面板，同步放宽 Flash 类 RPC 超时至 `20s / 4s` 并展示主题 `[试跑未转正]` 状态。完整保留 `/data` 只读容量与残留清理、主线程防冻死、UDP 5 次重试、4s 切槽目录对账兜底、独立高频刷机遥测与 RTT 延迟测速等全部自研修复。
 
-> **Git 历史中不包含第三方固件包与主题包**（云端构建时会从上游 v1.6.5 Release 临时下载并打进入 IPA）（`mios-tft.bin`、原厂回滚包、`xiaomi_os.ntm` / `eva_system01.ntm` 等均已移除且不进入 Git 历史），请自行从官方 APK / Release 提取后通过 App 的「导入本地固件 / 本地主题」加载，或自行放入 `App/Resources/` 本地构建。
+> **Git 历史中不包含第三方固件包与主题包**（云端构建时会从上游 v1.7.1 Release 临时下载并打进入 IPA）（`mios-tft.bin`、原厂回滚包、`xiaomi_os.ntm` / `eva_system01.ntm` 等均已移除且不进入 Git 历史），请自行从官方 APK / Release 提取后通过 App 的「导入本地固件 / 本地主题」加载，或自行放入 `App/Resources/` 本地构建。
 
 ---
 

@@ -198,7 +198,7 @@ struct ContentView: View {
                     OtaCard(showFirmwarePicker: $showFirmwarePicker, activeModal: $activeModal)
                     ThemeCard(showThemePicker: $showThemePicker, activeModal: $activeModal)
                     LogCard()
-                    Text("协议移植自 miosflasher_v1.6.5.apk (com.mios.flasher) · 仅用于自车仪表固件/主题维护")
+                    Text("协议移植自 miosflasher_v1.7.1.apk (com.mios.flasher) · 仅用于自车仪表固件/主题维护")
                         .font(.system(size: 10))
                         .foregroundColor(Palette.muted)
                         .multilineTextAlignment(.center)
@@ -271,7 +271,7 @@ struct HeaderCard: View {
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    Pill(text: "v1.6.5 iOS", color: Palette.blue)
+                    Pill(text: "v1.7.1 iOS", color: Palette.blue)
                     Pill(text: model.buildLabel, color: Palette.muted)
                     Pill(text: model.bluetoothReady ? "蓝牙已就绪" : "蓝牙未就绪",
                          color: model.bluetoothReady ? Palette.green : Palette.amber)
@@ -810,7 +810,7 @@ struct OtaCard: View {
                 Text("· 刷写中保持仪表供电，切勿断电或远离热点")
                 Text("· 完成后仪表自动重启并校验 A/B 分区（30–60 秒）")
                 Text("· 回滚请选择「原厂 2.5.15 回滚包」，流程完全一致")
-                Text("· 本版支持 mios-tft v1.6.5：全屏主题管理列表页、修复 TCS 切 X1/X2 误显、消除大主题切换 status=4 与加速 CRC32 校验")
+                Text("· 本版支持 mios-tft v1.7.1：新增「智能续航 v2」（下方卡片 ④ 支持写入 10.0~250.0 Ah 容量与学习诊断）、「跳过开机动画」掉电开关、「长按滚轮 (1秒)」第 3 路快捷键与自定义键上电防误触")
             }
             .font(.system(size: 10))
             .foregroundColor(Palette.muted)
@@ -990,6 +990,8 @@ struct ThemeCard: View {
 
             StoragePanel()
 
+            SmartRangePanel(activeModal: $activeModal)
+
             LocalFileList(ext: "ntm", asTheme: true)
 
             if let catalog = model.catalog {
@@ -1007,9 +1009,14 @@ struct ThemeCard: View {
                                 .foregroundColor(Palette.muted)
                                 .frame(width: 42, alignment: .leading)
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(slot.used ? slot.title : "(空槽位)")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundColor(slot.used ? Palette.text : Palette.muted)
+                                HStack(spacing: 5) {
+                                    Text(slot.used ? slot.title : "(空槽位)")
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundColor(slot.used ? Palette.text : Palette.muted)
+                                    if slot.used && !slot.verified {
+                                        Pill(text: "试跑未转正", color: Palette.amber)
+                                    }
+                                }
                                 Text(slot.used ? "\(slot.slug) · \(slot.size) B" : "未写入")
                                     .font(.system(size: 10, design: .monospaced))
                                     .foregroundColor(Palette.muted)
@@ -1083,7 +1090,7 @@ struct ThemeCard: View {
                 }
             }
 
-            Text("· v1.6.5 已内置 小米澎湃 OS·光域（置顶）/ EVA / BMW iDrive 8 / KTM 四套独立主题菜单升级版；旧槽位不会自动覆盖，请先切回内置或删除旧槽位")
+            Text("· v1.7.1 已内置新版 小米澎湃 OS·光域（置顶，含赛道测速 + 跳过开机动画）/ EVA 战术蜂窝 / BMW iDrive 8 / KTM；旧槽位不会自动覆盖，请先切回内置或删除旧槽位")
                 .font(.system(size: 10))
                 .foregroundColor(Palette.muted)
                 .frame(maxWidth: .infinity, alignment: .leading)

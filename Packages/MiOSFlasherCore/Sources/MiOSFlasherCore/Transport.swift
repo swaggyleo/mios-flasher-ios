@@ -44,12 +44,13 @@ public enum MthHeader {
             && response.u32le(at: 8) == reqId
     }
 
-    /// COMMIT / SELECT / DELETE touch Flash and may take seconds.
+    /// COMMIT / SELECT / DELETE / RANGE_SET touch Flash and may take seconds.
     public static func isFlashOp(_ op: UInt8) -> Bool {
         let base = op & 0x7F
         return base == MthClient.Op.commit.rawValue
             || base == MthClient.Op.select.rawValue
             || base == MthClient.Op.delete.rawValue
+            || base == MthClient.Op.rangeSet.rawValue
     }
 }
 
