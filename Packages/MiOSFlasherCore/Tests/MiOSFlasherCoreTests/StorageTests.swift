@@ -33,7 +33,6 @@ private final class StorageChannel: RpcChannel {
             r.append(contentsOf: [first ? 1 : 0, 3, 0, 0])
             r.append(contentsOf: (first || moreForever ? "原厂" : "file.cfg").utf8)
             r += [UInt8](repeating: 0, count: 96 - r.count)
-        }
         } else if packet[5] == 64 || packet[5] == 65 {
             let cap = packet[5] == 65 ? Int(packet.u32le(at: 12)) : 570
             r.replaceSubrange(16..<20, with: LE.u32(32))
