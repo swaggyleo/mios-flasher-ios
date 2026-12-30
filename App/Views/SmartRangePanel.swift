@@ -4,6 +4,8 @@ import MiOSFlasherCore
 struct SmartRangePanel: View {
     @EnvironmentObject private var model: AppModel
     @Binding var activeModal: ConfirmModalData?
+    @State private var expanded = true
+    @FocusState private var ahFocused: Bool
 
     private let presetAhValues = ["57", "72", "100", "120", "140"]
 
@@ -15,9 +17,27 @@ struct SmartRangePanel: View {
         model.tftIP.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
+    private var summaryPill: (text: String, color: Color) {
+        if model.smartRangeSupported == false {
+            return ("需升级固件", Palette.amber)
+        }
+        guard let s = model.smartRange else {
+            return ("未查询", Palette.muted)
+        }
+        if s.isEnabled {
+            let ah = String(format: "%.0fAh", Double(s.capacityDah) / 10.0)
+            return ("已启用 \(ah)", Palette.green)
+        }
+        return ("未启用", Palette.muted)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    expanded.toggle()
+                }
+            } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "battery.100.bolt")
                         .font(.system(size: 12, weight: .semibold))
@@ -25,95 +45,119 @@ struct SmartRangePanel: View {
                     Text("智能续航 v2")
                         .font(.subheadline.bold())
                         .foregroundColor(Palette.text)
+                    Pill(text: summaryPill.text, color: summaryPill.color)
+                    Spacer()
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(Palette.muted)
                 }
-                Spacer()
-                Button(model.smartRangeBusy ? "通信中..." : "刷新状态") {
-                    model.refreshSmartRange()
-                }
-                .disabled(busy || hostEmpty)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
 
-            Text("填写电池标称容量 (10.0 ~ 250.0 Ah) 保存后，内置 UI 与全部 .ntm 主题自动切换为智能续航；单次骑行平稳单调递减，跨骑行学习真实电耗与冬夏温降。")
-                .font(.system(size: 10.5))
-                .foregroundColor(Palette.muted)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if model.smartRangeSupported == false {
-                HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 11))
-                        .padding(.top, 1)
-                    Text(model.smartRangeNote)
-                        .font(.system(size: 11, weight: .medium))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .foregroundColor(Palette.amber)
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Palette.amber.opacity(0.12)))
-            } else if let s = model.smartRange {
-                statusView(s)
-            } else {
-                Text(model.smartRangeNote)
-                    .font(.system(size: 11))
+            if expanded {
+                Text("填写电池标称容量 (10.0 ~ 250.0 Ah) 保存后，内置 UI 与全部 .ntm 主题自动切换为智能续航；单次骑行平稳单调递减，跨骑行学习真实电耗与冬夏温降。")
+                    .font(.system(size: 10.5))
                     .foregroundColor(Palette.muted)
                     .fixedSize(horizontal: false, vertical: true)
-            }
 
-            HStack(spacing: 8) {
-                TextField("电池容量 Ah（如 57 或 120）", text: $model.smartRangeAhInput)
-                    .font(.system(size: 12, design: .monospaced))
-                    .keyboardType(.decimalPad)
-                    .padding(8)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.35)))
-                    .foregroundColor(Palette.text)
-                    .disabled(busy)
-
-                Text("Ah")
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .foregroundColor(Palette.muted)
-            }
-
-            HStack(spacing: 6) {
-                ForEach(presetAhValues, id: \.self) { ah in
-                    Button {
-                        model.smartRangeAhInput = ah
-                    } label: {
-                        Text("\(ah)Ah")
-                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                            .foregroundColor(model.smartRangeAhInput == ah ? .white : Palette.text.opacity(0.85))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6)
-                                    .fill(model.smartRangeAhInput == ah ? Palette.green.opacity(0.75) : Color.white.opacity(0.06))
-                            )
+                if model.smartRangeSupported == false {
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11))
+                            .padding(.top, 1)
+                        Text(model.smartRangeNote)
+                            .font(.system(size: 11, weight: .medium))
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(busy)
+                    .foregroundColor(Palette.amber)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Palette.amber.opacity(0.12)))
+                } else if let s = model.smartRange {
+                    statusView(s)
+                } else {
+                    Text(model.smartRangeNote)
+                        .font(.system(size: 11))
+                        .foregroundColor(Palette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer()
-            }
 
-            HStack(spacing: 8) {
-                ActionButton(title: "保存并启用", icon: "checkmark.circle", color: Palette.green, filled: true,
-                             disabled: busy || hostEmpty) {
-                    handleSaveTapped()
+                HStack(spacing: 8) {
+                    TextField("电池容量 Ah（如 57 或 120）", text: $model.smartRangeAhInput)
+                        .focused($ahFocused)
+                        .font(.system(size: 12, design: .monospaced))
+                        .keyboardType(.decimalPad)
+                        .padding(8)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Palette.background))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Palette.stroke, lineWidth: 1))
+                        .foregroundColor(Palette.text)
+                        .disabled(busy)
+                        .toolbar {
+                            ToolbarItemGroup(placement: .keyboard) {
+                                Spacer()
+                                Button("完成") { ahFocused = false }
+                            }
+                        }
+
+                    Text("Ah")
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundColor(Palette.muted)
+
+                    Button(model.smartRangeBusy ? "通信中" : "刷新") {
+                        ahFocused = false
+                        model.refreshSmartRange()
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(Palette.blue)
+                    .disabled(busy || hostEmpty)
                 }
-                ActionButton(title: "重置学习", icon: "arrow.counterclockwise", color: Palette.amber,
-                             disabled: busy || hostEmpty) {
-                    handleResetTapped()
+
+                HStack(spacing: 6) {
+                    ForEach(presetAhValues, id: \.self) { ah in
+                        Button {
+                            ahFocused = false
+                            model.smartRangeAhInput = ah
+                        } label: {
+                            Text("\(ah)Ah")
+                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                .foregroundColor(model.smartRangeAhInput == ah ? .black : Palette.text.opacity(0.9))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .fill(model.smartRangeAhInput == ah ? Palette.green : Palette.surface)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(busy)
+                    }
+                    Spacer()
                 }
-                ActionButton(title: "恢复原厂", icon: "power", color: Palette.red,
-                             disabled: busy || hostEmpty) {
-                    handleDisableTapped()
+
+                HStack(spacing: 8) {
+                    ActionButton(title: "保存并启用", icon: "checkmark.circle", color: Palette.green, filled: true,
+                                 disabled: busy || hostEmpty) {
+                        ahFocused = false
+                        handleSaveTapped()
+                    }
+                    ActionButton(title: "重置学习", icon: "arrow.counterclockwise", color: Palette.amber,
+                                 disabled: busy || hostEmpty) {
+                        ahFocused = false
+                        handleResetTapped()
+                    }
+                    ActionButton(title: "恢复原厂", icon: "power", color: Palette.red,
+                                 disabled: busy || hostEmpty) {
+                        ahFocused = false
+                        handleDisableTapped()
+                    }
                 }
             }
         }
         .font(.footnote)
         .padding(12)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Palette.green.opacity(0.06)))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Palette.green.opacity(0.18), lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: 12).fill(Palette.subCard))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Palette.green.opacity(0.28), lineWidth: 1))
     }
 
     @ViewBuilder
@@ -178,7 +222,7 @@ struct SmartRangePanel: View {
             }
         }
         .padding(9)
-        .background(RoundedRectangle(cornerRadius: 9).fill(Color.black.opacity(0.28)))
+        .background(RoundedRectangle(cornerRadius: 9).fill(Palette.background.opacity(0.75)))
     }
 
     private func handleSaveTapped() {

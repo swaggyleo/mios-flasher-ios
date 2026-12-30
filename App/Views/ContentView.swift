@@ -95,17 +95,17 @@ struct ActionButton: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
-            .foregroundColor(filled ? Color.black.opacity(0.85) : color)
+            .foregroundColor(filled ? Color(red: 0.016, green: 0.075, blue: 0.118) : color)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity)
             .background(
                 RoundedRectangle(cornerRadius: 9)
-                    .fill(filled ? color : color.opacity(0.12))
+                    .fill(filled ? color : Palette.surface)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 9)
-                    .stroke(color.opacity(filled ? 0 : 0.45), lineWidth: 1)
+                    .stroke(color.opacity(filled ? 0 : 0.42), lineWidth: 1)
             )
         }
         .buttonStyle(.plain)
@@ -974,32 +974,39 @@ struct ThemeCard: View {
     @Binding var showThemePicker: Bool
     @Binding var activeModal: ConfirmModalData?
 
+    private func activeStatePill(_ state: Int) -> (text: String, color: Color)? {
+        switch state {
+        case 1: return ("试跑保护中", Palette.amber)
+        case 2: return ("已确认", Palette.green)
+        case 3: return ("临时回退内置", Palette.red)
+        default: return nil
+        }
+    }
+
     var body: some View {
         CardContainer(title: "④ 主题管理 (MTH1 / NTM1)",
                       subtitle: "TCP 或 UDP 16869，8 槽位，单包上限 1 MB") {
             HStack(spacing: 8) {
-                ActionButton(title: model.themeBusy ? "通信中..." : "刷新目录",
+                ActionButton(title: model.themeBusy ? "通信中..." : "刷新目录与状态",
                              icon: "arrow.clockwise", filled: true, disabled: model.themeBusy) {
                     model.refreshCatalog()
                 }
-                ActionButton(title: "导入 .ntm", icon: "square.and.arrow.down") {
-                    model.log("正在打开系统文件选择器…")
-                    showThemePicker = true
+                ActionButton(title: "切回内置主题", icon: "arrow.uturn.backward",
+                             color: Palette.text,
+                             disabled: model.themeBusy || model.tftIP.trimmingCharacters(in: .whitespaces).isEmpty) {
+                    model.selectSlot(MthClient.builtinSlot)
                 }
             }
-
-            StoragePanel()
-
-            SmartRangePanel(activeModal: $activeModal)
-
-            LocalFileList(ext: "ntm", asTheme: true)
 
             if let catalog = model.catalog {
                 HStack(spacing: 6) {
                     Pill(text: catalog.activeSlot == MthClient.builtinSlot ? "激活: 内置" : "激活: #\(catalog.activeSlot)",
                          color: Palette.green)
+                    if let st = activeStatePill(catalog.activeState) {
+                        Pill(text: st.text, color: st.color)
+                    }
                     Pill(text: "seq \(catalog.seq)", color: Palette.blue)
-                    Pill(text: "上限 \(catalog.maxThemeBytes / 1024) KB", color: Palette.muted)
+                    Pill(text: "\(catalog.maxThemeBytes / 1024) KB", color: Palette.muted)
                 }
                 VStack(spacing: 6) {
                     ForEach(catalog.slots) { slot in
@@ -1023,12 +1030,14 @@ struct ThemeCard: View {
                             }
                             Spacer()
                             if slot.used && slot.slot != MthClient.builtinSlot {
+                                let isCurrent = catalog.activeSlot == slot.slot
+                                let needsRetry = isCurrent && catalog.activeState == 3
                                 Button {
                                     model.selectSlot(slot.slot)
                                 } label: {
-                                    Text(catalog.activeSlot == slot.slot ? "已激活" : "切换")
+                                    Text(needsRetry ? "重试启用" : (isCurrent ? "已激活" : "切换"))
                                         .font(.system(size: 11, weight: .semibold))
-                                        .foregroundColor(catalog.activeSlot == slot.slot ? Palette.green : Palette.blue)
+                                        .foregroundColor(needsRetry ? Palette.amber : (isCurrent ? Palette.green : Palette.blue))
                                 }
                                 .buttonStyle(.plain)
                                 .disabled(model.themeBusy)
@@ -1067,28 +1076,41 @@ struct ThemeCard: View {
                     }
                 }
             } else {
-                Text("尚未读取目录。请先在卡片 ② 建立 Wi-Fi 通道。")
+                Text("尚未读取目录。请先在卡片 ② 建立 Wi-Fi 通道，再点「刷新目录与状态」。")
                     .font(.system(size: 11))
                     .foregroundColor(Palette.muted)
             }
+
+            SmartRangePanel(activeModal: $activeModal)
+
+            StoragePanel()
 
             VStack(spacing: 8) {
                 ForEach(AppModel.availableBuiltinThemes) { theme in
                     ActionButton(title: "上传内置 \(theme.title)", icon: "paintpalette",
                                  color: themeColor(theme),
-                                 filled: true, disabled: model.themeBusy) {
+                                 filled: false, disabled: model.themeBusy) {
                         model.uploadTheme(builtinTheme: theme)
                     }
                 }
                 if AppModel.availableBuiltinThemes.isEmpty {
                     ActionButton(title: "内置主题未提供", icon: "paintpalette", color: Palette.muted,
-                                 filled: true, disabled: true) {}
+                                 filled: false, disabled: true) {}
                 }
-                ActionButton(title: model.importedThemeName == nil ? "上传本地主题 (未选择)" : "上传本地主题: \(model.importedThemeName!)",
-                             icon: "square.and.arrow.up", disabled: model.themeBusy || model.importedThemeData == nil) {
-                    model.uploadTheme()
+                HStack(spacing: 8) {
+                    ActionButton(title: "导入 .ntm", icon: "square.and.arrow.down", color: Palette.text) {
+                        model.log("正在打开系统文件选择器…")
+                        showThemePicker = true
+                    }
+                    ActionButton(title: model.importedThemeName == nil ? "上传本地主题" : "上传: \(model.importedThemeName!)",
+                                 icon: "square.and.arrow.up", color: Palette.green, filled: true,
+                                 disabled: model.themeBusy || model.importedThemeData == nil) {
+                        model.uploadTheme()
+                    }
                 }
             }
+
+            LocalFileList(ext: "ntm", asTheme: true)
 
             Text("· v1.7.1 已内置新版 小米澎湃 OS·光域（置顶，含赛道测速 + 跳过开机动画）/ EVA 战术蜂窝 / BMW iDrive 8 / KTM；旧槽位不会自动覆盖，请先切回内置或删除旧槽位")
                 .font(.system(size: 10))
@@ -1120,10 +1142,10 @@ struct ThemeCard: View {
 
     private func themeColor(_ theme: BuiltinTheme) -> Color {
         switch theme {
-        case .xiaomi: return Palette.amber
-        case .eva: return Palette.red
+        case .xiaomi: return Palette.cyan
+        case .eva: return Palette.amber
         case .bmw: return Palette.blue
-        case .ktm: return Palette.green
+        case .ktm: return Palette.orange
         }
     }
 }
@@ -1187,7 +1209,7 @@ struct LogCard: View {
                         ForEach(Array(model.logs.enumerated()), id: \.offset) { item in
                             Text(item.element)
                                 .font(.system(size: 10, design: .monospaced))
-                                .foregroundColor(item.element.contains("[ERR]") ? Palette.red : Palette.muted)
+                                .foregroundColor(item.element.contains("[ERR]") ? Palette.red : Palette.logText)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .id(item.offset)
                         }
@@ -1195,7 +1217,8 @@ struct LogCard: View {
                 }
                 .frame(height: 180)
                 .padding(8)
-                .background(RoundedRectangle(cornerRadius: 9).fill(Color.black.opacity(0.35)))
+                .background(RoundedRectangle(cornerRadius: 9).fill(Palette.logBg))
+                .overlay(RoundedRectangle(cornerRadius: 9).stroke(Palette.stroke, lineWidth: 1))
             }
         }
     }

@@ -1,6 +1,6 @@
 name: Build unsigned IPA
 # Keep the release title in sync with project.yml and bundled assets.
-run-name: "MiOS Flasher iOS v1.7.1｜Build 21｜智能续航 v2 与主题固件同步"
+run-name: "MiOS Flasher iOS v1.7.1｜Build 22｜深蓝科技配色与卡片④体验升级"
 
 on:
   push:

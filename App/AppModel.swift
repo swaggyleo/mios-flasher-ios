@@ -1103,12 +1103,13 @@ final class AppModel: ObservableObject {
         guard !host.isEmpty, !flashing, !themeBusy else { return }
         themeBusy = true
         themeLive.progress = 0
-        themeStage = "主题传输状态: 正在查询 /data/mios 目录..."
+        themeStage = "主题传输状态: 正在查询主题目录、/data 容量与智能续航..."
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 let client = try self.makeThemeClient(host: host)
                 defer { client.close() }
                 let catalog = try client.catalog()
+                let storageResult = try? client.storageInfo()
                 var srResult: MthClient.SmartRangeStatus?
                 var srSupported: Bool?
                 do {
@@ -1120,11 +1121,15 @@ final class AppModel: ObservableObject {
                 self.ui {
                     self.themeBusy = false
                     self.catalog = catalog
+                    if let s = storageResult {
+                        self.storage = s
+                        self.storageNote = "已更新 /data 存储占用"
+                    }
                     if let supported = srSupported {
                         self.applySmartRangeStatus(srResult, supported: supported)
                     }
-                    self.themeStage = "主题传输状态: 目录刷新完成 (seq=\(catalog.seq), 激活槽位 #\(catalog.activeSlot == MthClient.builtinSlot ? "内置" : String(catalog.activeSlot)))"
-                    self.log("目录刷新: 激活=\(catalog.activeSlot) seq=\(catalog.seq) 上限=\(catalog.maxThemeBytes) B")
+                    self.themeStage = "主题传输状态: 目录与状态刷新完成 (seq=\(catalog.seq), 激活 #\(catalog.activeSlot == MthClient.builtinSlot ? "内置" : String(catalog.activeSlot)))"
+                    self.log("目录刷新: 激活=\(catalog.activeSlot) state=\(catalog.activeState) seq=\(catalog.seq) 上限=\(catalog.maxThemeBytes) B")
                 }
             } catch {
                 self.ui {
@@ -1357,11 +1362,15 @@ final class AppModel: ObservableObject {
 
     func selectSlot(_ slot: Int) {
         let host = tftIP.trimmingCharacters(in: .whitespaces)
-        guard !host.isEmpty, !flashing, !themeBusy, let catalog = catalog else { return }
-        let target = catalog.slots.first { $0.slot == slot }
+        let isBuiltin = (slot == MthClient.builtinSlot)
+        guard !host.isEmpty, !flashing, !themeBusy else { return }
+        if !isBuiltin && catalog == nil { return }
+        let currentCatalog = catalog
+        let target = currentCatalog?.slots.first { $0.slot == slot }
+        let slotLabel = isBuiltin ? "内置默认主题" : "槽位 #\(slot)"
         themeBusy = true
         themeLive.progress = 0
-        themeStage = "正在切换主题 -> 槽位 #\(slot) ..."
+        themeStage = isBuiltin ? "正在切回内置默认主题..." : "正在切换主题 -> 槽位 #\(slot) ..."
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 let client = try self.makeThemeClient(host: host)
@@ -1369,9 +1378,9 @@ final class AppModel: ObservableObject {
                 var activeSlot: Int?
                 do {
                     let result = try client.select(slot: slot,
-                                                   expectedSeq: catalog.seq,
+                                                   expectedSeq: currentCatalog?.seq ?? 0,
                                                    expectedCrc: target?.crc32 ?? 0,
-                                                   enforceIdentity: true,
+                                                   enforceIdentity: !isBuiltin && currentCatalog != nil,
                                                    timeout: 4.0)
                     activeSlot = result.activeSlot
                 } catch let status as MthStatusError {
@@ -1383,8 +1392,8 @@ final class AppModel: ObservableObject {
                         self.ui {
                             self.themeBusy = false
                             self.catalog = check
-                            self.themeStage = "主题切换成功: 槽位 #\(slot)"
-                            self.log("切换槽位 #\(slot) -> 激活 #\(check.activeSlot)（目录核对确认）")
+                            self.themeStage = isBuiltin ? "已切回内置默认主题（目录核对确认）" : "主题切换成功: \(slotLabel)"
+                            self.log("切换 \(slotLabel) -> 激活 #\(check.activeSlot)（目录核对确认）")
                         }
                         return
                     }
@@ -1396,10 +1405,12 @@ final class AppModel: ObservableObject {
                 self.ui {
                     self.themeBusy = false
                     if let fresh { self.catalog = fresh }
-                    self.themeStage = resolved == slot
-                        ? "主题切换成功: 槽位 #\(slot)"
-                        : "切换未生效: 当前激活 #\(resolved)"
-                    self.log("切换槽位 #\(slot) -> 激活 #\(resolved)")
+                    if resolved == slot {
+                        self.themeStage = isBuiltin ? "已切回内置默认主题" : "主题切换成功: \(slotLabel)"
+                    } else {
+                        self.themeStage = "切换未生效: 当前激活 #\(resolved == MthClient.builtinSlot ? "内置" : String(resolved))"
+                    }
+                    self.log("切换 \(slotLabel) -> 激活 #\(resolved)")
                 }
             } catch {
                 self.ui {
@@ -1505,13 +1516,19 @@ final class AppModel: ObservableObject {
 }
 
 struct Palette {
-    static let background = Color(red: 0.05, green: 0.06, blue: 0.08)
-    static let card = Color(red: 0.10, green: 0.11, blue: 0.14)
-    static let stroke = Color(red: 0.18, green: 0.20, blue: 0.24)
-    static let text = Color(white: 0.93)
-    static let muted = Color(white: 0.55)
-    static let blue = Color(red: 0.28, green: 0.60, blue: 1.0)
-    static let green = Color(red: 0.30, green: 0.85, blue: 0.55)
-    static let amber = Color(red: 1.0, green: 0.72, blue: 0.25)
-    static let red = Color(red: 1.0, green: 0.36, blue: 0.36)
+    static let background = Color(red: 0.043, green: 0.059, blue: 0.090)   // #0b0f17
+    static let card = Color(red: 0.075, green: 0.106, blue: 0.169)         // #131b2b
+    static let subCard = Color(red: 0.047, green: 0.075, blue: 0.125)      // #0c1320
+    static let surface = Color(red: 0.118, green: 0.161, blue: 0.231)      // #1e293b
+    static let stroke = Color(red: 0.133, green: 0.188, blue: 0.290)       // #22304a
+    static let text = Color(red: 0.945, green: 0.961, blue: 0.976)         // #f1f5f9
+    static let muted = Color(red: 0.580, green: 0.639, blue: 0.722)        // #94a3b8
+    static let blue = Color(red: 0.220, green: 0.741, blue: 0.973)         // #38bdf8
+    static let cyan = Color(red: 0.133, green: 0.827, blue: 0.933)         // #22d3ee
+    static let green = Color(red: 0.133, green: 0.773, blue: 0.369)        // #22c55e
+    static let amber = Color(red: 0.961, green: 0.620, blue: 0.043)        // #f59e0b
+    static let orange = Color(red: 1.000, green: 0.420, blue: 0.102)       // #ff6b1a
+    static let red = Color(red: 0.973, green: 0.443, blue: 0.443)          // #f87171
+    static let logBg = Color(red: 0.031, green: 0.051, blue: 0.086)        // #080d16
+    static let logText = Color(red: 0.576, green: 0.773, blue: 0.992)      // #93c5fd
 }
