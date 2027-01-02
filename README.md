@@ -1,8 +1,14 @@
 # MIOS Flasher · iOS（九号 TFT 2.5.15「米系」仪表固件 / 主题刷写器）
 
-## 1.7.1 Build 22 · 深蓝科技配色与智能续航 v2 版
+## 1.7.1 Build 23 · 3-Tab 常驻状态栏、一键启用主题、本地强刷与刷机安全网版
 
-同步升级至 [MiOS 1.7.1](https://github.com/ampm801031-ux/ninebot-tft-miui-firmware/releases/tag/v1.7.1) 固件及新版内置主题包（`xiaomi_os.ntm`、`eva_system01.ntm`），新增 16869「智能续航 v2」（`MTH_OP_RANGE_GET 0x40` / `MTH_OP_RANGE_SET 0x41`）容量写入、学习诊断、重置与恢复原厂面板，同步放宽 Flash 类 RPC 超时至 `20s / 4s` 并展示主题 `[试跑未转正]` 状态。完整保留 `/data` 只读容量与残留清理、主线程防冻死、UDP 5 次重试、4s 切槽目录对账兜底、独立高频刷机遥测与 RTT 延迟测速等全部自研修复。
+同步升级至 [MiOS 1.7.1](https://github.com/ampm801031-ux/ninebot-tft-miui-firmware/releases/tag/v1.7.1) 固件及新版内置主题包（`xiaomi_os.ntm`、`eva_system01.ntm`），在 Build 22 基础上新增：
+- **顶部常驻状态栏 + 底部 3 Tab（刷机 / 主题 / 日志）**：刷写或主题传输中切页弹确认防误离，独立日志页支持关键词搜索与级别筛选；
+- **主题「一键启用」**：自动完成「切回内置 → 上传 → 激活 → 目录核对」，并保留右侧「直传」手动控制；
+- **本地 `.bin` 强刷开关**：仅对本地导入 `.bin` 生效，跳过 D2X5/分区头校验（保留整包 MD5 与 `iapCrc`），配 10 秒倒计时免责弹窗；
+- **刷机安全网加固**：写入前落盘中断守卫（被杀重开只读提示不盲续）、刷前 `/data` 空间预检（不阻塞原厂固件）与 `status=3/4` 有界回退重试（`status=11` 立即中止）。
+
+完整保留 16869「智能续航 v2」、`/data` 只读容量与残留清理、主线程防冻死、UDP 5 次重试、4s 切槽目录对账兜底、Flash RPC `20s/4s` 超时与独立高频遥测/RTT 延迟测速等全部自研修复。
 
 > **Git 历史中不包含第三方固件包与主题包**（云端构建时会从上游 v1.7.1 Release 临时下载并打进入 IPA）（`mios-tft.bin`、原厂回滚包、`xiaomi_os.ntm` / `eva_system01.ntm` 等均已移除且不进入 Git 历史），请自行从官方 APK / Release 提取后通过 App 的「导入本地固件 / 本地主题」加载，或自行放入 `App/Resources/` 本地构建。
 

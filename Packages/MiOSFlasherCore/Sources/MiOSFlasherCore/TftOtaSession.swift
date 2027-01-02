@@ -35,6 +35,8 @@ public final class TftOtaSession {
     }
 
     public static let chunkSize = 128
+    public static let maxConsecutiveRetransmits = 10
+    public static let maxTotalRetransmits = 30
     private let link: OtaLink
     private let firmware: [UInt8]
     private let packageInfo: FirmwareValidator.PackageInfo
@@ -82,13 +84,16 @@ public final class TftOtaSession {
 
         let startIndex = packetIndex
         let startTime = Date()
+        var rateStartIndex = packetIndex
+        var rateStartTime = startTime
+        var maxPercent = Swift.min(99, packetIndex * 100 / Swift.max(1, totalPackets))
         var retryCount = 0
         var totalRetries = 0
         var lastPercent = -1
         var lastReport = Date.distantPast
 
         let initialSentBytes = Swift.min(firmware.count, packetIndex * TftOtaSession.chunkSize)
-        progress(Progress(percent: Swift.min(99, packetIndex * 100 / Swift.max(1, totalPackets)),
+        progress(Progress(percent: maxPercent,
                           packetIndex: packetIndex,
                           totalPackets: totalPackets,
                           bytesPerSecond: 0,
@@ -115,13 +120,42 @@ public final class TftOtaSession {
             if needAck {
                 try link.flush()
                 let ack = try readAck(timeout: 15, stage: "TFT Wi-Fi WRITE #\(packetIndex)")
-                if ack.index == 5 && retryCount < 10 {
-                    retryCount += 1
+                if ack.index == 11 {
+                    throw NinebotError.rejected("TFT Wi-Fi WRITE 被车机拒绝, status=11 (packet=\(packetIndex))" + NinebotFrame.statusHint(11) + "。已立即停止，未发送 CRC/RESET；请保持通电并重新确认后再试（支持断点续传）")
+                }
+                if ack.index == 5 || ack.index == 3 || ack.index == 4 {
                     totalRetries += 1
-                    let acked = ack.payload.count >= 4 ? Int(ack.payload.i32le(at: 0)) : packetIndex
-                    let next = (acked < -1 || acked >= totalPackets) ? 0 : acked + 1
-                    stage(String(format: "车机请求重传 (%d/10): 回退至第 %d 包 (acked=%d)", retryCount, next, acked))
+                    let failPercent = packetIndex * 100 / Swift.max(1, totalPackets)
+                    if totalRetries > TftOtaSession.maxTotalRetransmits {
+                        throw NinebotError.rejected("车机请求重传超过累计上限 (\(TftOtaSession.maxTotalRetransmits) 次，status=\(ack.index)，packet=\(packetIndex)/\(totalPackets)，约 \(failPercent)%)，已中止且未发送 CRC/RESET。建议检查 /data 剩余空间并重连热点后断点续传")
+                    }
+                    if retryCount >= TftOtaSession.maxConsecutiveRetransmits {
+                        throw NinebotError.rejected("车机连续重传超过上限 (\(TftOtaSession.maxConsecutiveRetransmits) 次，status=\(ack.index)，packet=\(packetIndex)/\(totalPackets)，约 \(failPercent)%)，已中止且未发送 CRC/RESET。建议检查 /data 剩余空间并重连热点后断点续传")
+                    }
+                    retryCount += 1
+                    let reported = ack.payload.count >= 4 ? Int(ack.payload.i32le(at: 0)) : Int.min
+                    let batchStart = Swift.max(0, packetIndex - Swift.max(1, responsePackCount) + 1)
+                    let acked = (reported >= -1 && reported < packetIndex) ? reported : batchStart - 1
+                    let next = Swift.max(0, acked + 1)
+                    if ack.index != 5 {
+                        Thread.sleep(forTimeInterval: 0.2)
+                    }
+                    stage(String(format: "车机请求重传 status=%d (连续 %d/%d，累计 %d/%d): 回退至第 %d 包 (acked=%d)",
+                                 ack.index, retryCount, TftOtaSession.maxConsecutiveRetransmits,
+                                 totalRetries, TftOtaSession.maxTotalRetransmits, next, acked))
                     packetIndex = next
+                    rateStartIndex = next
+                    rateStartTime = Date()
+                    let rollbackSentBytes = Swift.min(firmware.count, next * TftOtaSession.chunkSize)
+                    progress(Progress(percent: maxPercent,
+                                      packetIndex: next,
+                                      totalPackets: totalPackets,
+                                      bytesPerSecond: 0,
+                                      sentBytes: rollbackSentBytes,
+                                      totalBytes: firmware.count,
+                                      elapsedSeconds: Swift.max(0.1, Date().timeIntervalSince(startTime)),
+                                      retryCount: totalRetries,
+                                      batchAck: responsePackCount))
                     continue
                 }
                 if ack.index != 0 {
@@ -132,15 +166,18 @@ public final class TftOtaSession {
 
             packetIndex += 1
             let now = Date()
-            let percent = Swift.min(99, packetIndex * 100 / Swift.max(1, totalPackets))
+            let rawPercent = Swift.min(99, packetIndex * 100 / Swift.max(1, totalPackets))
+            let percent = Swift.max(maxPercent, rawPercent)
+            maxPercent = percent
             if percent != lastPercent || now.timeIntervalSince(lastReport) >= 0.2 || packetIndex == totalPackets {
                 let elapsed = Swift.max(0.1, now.timeIntervalSince(startTime))
-                let deltaBytes = Double(Swift.max(0, packetIndex - startIndex)) * Double(TftOtaSession.chunkSize)
+                let rateElapsed = Swift.max(0.1, now.timeIntervalSince(rateStartTime))
+                let deltaBytes = Double(Swift.max(0, packetIndex - rateStartIndex)) * Double(TftOtaSession.chunkSize)
                 let sentBytes = Swift.min(firmware.count, packetIndex * TftOtaSession.chunkSize)
                 progress(Progress(percent: percent,
                                   packetIndex: packetIndex,
                                   totalPackets: totalPackets,
-                                  bytesPerSecond: deltaBytes / elapsed,
+                                  bytesPerSecond: deltaBytes / rateElapsed,
                                   sentBytes: sentBytes,
                                   totalBytes: firmware.count,
                                   elapsedSeconds: elapsed,

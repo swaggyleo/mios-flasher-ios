@@ -6,6 +6,7 @@ import Foundation
 public enum FirmwareValidator {
     public static let maxPackageBytes = 7_340_032
     public static let tft215FirmwareVersion: Int32 = 132_367 // 0x0002050F
+    public static let forceFlashWaitSeconds = 10
 
     public struct PartitionInfo {
         public let name: String
@@ -19,6 +20,42 @@ public enum FirmwareValidator {
         public let md5: [UInt8]
         public let partitions: [PartitionInfo]
         public let versionLabel: String
+        public let isForced: Bool
+
+        public init(firmwareVersion: Int32,
+                    totalBytes: Int,
+                    md5: [UInt8],
+                    partitions: [PartitionInfo],
+                    versionLabel: String,
+                    isForced: Bool = false) {
+            self.firmwareVersion = firmwareVersion
+            self.totalBytes = totalBytes
+            self.md5 = md5
+            self.partitions = partitions
+            self.versionLabel = versionLabel
+            self.isForced = isForced
+        }
+    }
+
+    /// 强制刷入模式：仅检查基础文件大小并计算整包 MD5（供 OTA BEGIN 使用），
+    /// 跳过 D2X5 包头、ZIP 结构与 4 分区内部校验，用于加密底包或测试包。
+    public static func forceValidate(_ data: [UInt8]) throws -> PackageInfo {
+        guard data.count >= 256 else {
+            throw NinebotError.validation("固件文件过小 (\(data.count) B)")
+        }
+        guard data.count <= maxPackageBytes else {
+            throw NinebotError.validation("固件超过 AP 7.0 MiB 上限 (\(data.count) B)")
+        }
+        return PackageInfo(firmwareVersion: 0,
+                           totalBytes: data.count,
+                           md5: MD5Hash.hash(data),
+                           partitions: [],
+                           versionLabel: "未校验（强制模式）",
+                           isForced: true)
+    }
+
+    public static func forceFlashDisclaimer(fileName: String, size: Int) -> String {
+        "强制刷入将跳过 D2X5 包头、ZIP 分区结构与内部 MD5 校验，仅计算整包 MD5 并直接发送至车机。刷入不匹配或损坏的固件可能导致仪表黑屏或无法启动，请确认文件来源可靠并备好原厂 2.5.15 回滚包（\(fileName)，\(size) B）。"
     }
 
     private struct PartSpec {

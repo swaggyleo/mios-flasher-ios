@@ -16,6 +16,7 @@ final class FakeTftLink: OtaLink {
     var batchAck = 1
     var resumeIndex = -1
     var rejectFirstWrite = false
+    var rejectFirstWriteStatus: UInt8 = 5
     private var acked = 0
 
     func write(_ bytes: [UInt8]) throws { writeQueue.append(contentsOf: bytes) }
@@ -52,7 +53,7 @@ final class FakeTftLink: OtaLink {
             writeAttempts += 1
             if rejectFirstWrite {
                 rejectFirstWrite = false
-                reply(cmd: NinebotFrame.IapCmd.ack.rawValue, index: 5, payload: LE.u32(acked - 1))
+                reply(cmd: NinebotFrame.IapCmd.ack.rawValue, index: rejectFirstWriteStatus, payload: LE.u32(acked - 1))
                 return
             }
             acked += 1
@@ -156,5 +157,78 @@ final class TftOtaSessionTests: XCTestCase {
         let writeAcks = link.received.filter { $0.cmd == NinebotFrame.IapCmd.write.rawValue }.count
         let totalPackets = (firmware.count + 127) / 128
         XCTAssertEqual(writeAcks, totalPackets)
+    }
+
+    func testStatus3BoundedRollbackRetrySucceeds() throws {
+        let link = FakeTftLink()
+        link.rejectFirstWrite = true
+        link.rejectFirstWriteStatus = 3
+        let firmware = smallFirmware(600)
+        let info = try FirmwareValidator.forceValidate(firmware)
+        XCTAssertTrue(info.isForced)
+        let session = TftOtaSession(link: link, firmware: firmware, packageInfo: info)
+        try session.run(stage: { _ in }, progress: { _ in })
+        XCTAssertTrue(link.resetSeen)
+        let totalPackets = (firmware.count + 127) / 128
+        XCTAssertEqual(link.writeAttempts, totalPackets + 1)
+    }
+
+    func testStatus11AbortsImmediatelyWithoutReset() throws {
+        let link = FakeTftLink()
+        link.rejectFirstWrite = true
+        link.rejectFirstWriteStatus = 11
+        let firmware = smallFirmware(600)
+        let info = try FirmwareValidator.forceValidate(firmware)
+        let session = TftOtaSession(link: link, firmware: firmware, packageInfo: info)
+        XCTAssertThrowsError(try session.run(stage: { _ in }, progress: { _ in }))
+        XCTAssertFalse(link.resetSeen)
+        XCTAssertEqual(link.writeAttempts, 1)
+    }
+
+    func testForceValidateBoundsAndMd5() throws {
+        XCTAssertThrowsError(try FirmwareValidator.forceValidate([UInt8](repeating: 0xAA, count: 100)))
+        let raw = smallFirmware(512)
+        let info = try FirmwareValidator.forceValidate(raw)
+        XCTAssertTrue(info.isForced)
+        XCTAssertEqual(info.totalBytes, 512)
+        XCTAssertEqual(info.md5, MD5Hash.hash(raw))
+    }
+
+    func testOperationJournalAndPreflight() {
+        let key = "mios_test_journal_\(UUID().uuidString)"
+        let store = OperationJournalStore(defaults: .standard, key: key)
+        defer { store.clear() }
+        XCTAssertNil(store.loadInterrupted())
+
+        store.save(OperationJournal(firmwareLabel: "custom.bin",
+                                    targetEndpoint: "192.168.4.1:16868",
+                                    totalBytes: 4_000_000,
+                                    isForced: true,
+                                    phase: "BEGIN 握手"))
+        XCTAssertEqual(store.loadInterrupted()?.phase, "BEGIN 握手")
+
+        store.updatePhase("写入分包中")
+        XCTAssertEqual(store.loadInterrupted()?.phase, "写入分包中")
+
+        store.markCompleted()
+        XCTAssertNil(store.loadInterrupted())
+
+        let okStorage = MthClient.Storage(totalBytes: 13_000_000, freeBytes: 10_000_000, usedBytes: 3_000_000,
+                                          miosBytes: 2_000_000, orphanBytes: 0, blockSize: 4096,
+                                          miosFiles: 3, orphanFiles: 0, reclaimedBytes: 0, reclaimedFiles: 0)
+        if case .ok = FlashSpacePreflight.evaluate(okStorage) {
+            // expected
+        } else {
+            XCTFail("Expected .ok for ample free space")
+        }
+
+        let lowStorage = MthClient.Storage(totalBytes: 13_000_000, freeBytes: 300_000, usedBytes: 12_700_000,
+                                           miosBytes: 2_000_000, orphanBytes: 120_000, blockSize: 4096,
+                                           miosFiles: 3, orphanFiles: 2, reclaimedBytes: 0, reclaimedFiles: 0)
+        if case .warning(_, let hasOrphans) = FlashSpacePreflight.evaluate(lowStorage) {
+            XCTAssertTrue(hasOrphans)
+        } else {
+            XCTFail("Expected .warning for low free space")
+        }
     }
 }

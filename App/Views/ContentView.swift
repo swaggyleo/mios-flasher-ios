@@ -180,32 +180,129 @@ struct LocalFileList: View {
 
 // MARK: - Root
 
+enum AppTab: Hashable {
+    case flash
+    case themes
+    case logs
+}
+
+enum LogFilter: String, CaseIterable, Identifiable {
+    case all = "全部"
+    case error = "错误"
+    case warn = "警告"
+    case wifi = "Wi-Fi"
+    case theme = "主题"
+
+    var id: String { rawValue }
+
+    func matches(_ line: String) -> Bool {
+        switch self {
+        case .all: return true
+        case .error: return line.contains("[ERR]") || line.contains("失败")
+        case .warn: return line.contains("[WARN]") || line.contains("警告") || line.contains("强刷")
+        case .wifi: return line.contains("Wi-Fi") || line.contains("热点") || line.contains("连通") || line.contains("TCP")
+        case .theme: return line.contains("主题") || line.contains("槽位") || line.contains("16869") || line.contains("续航") || line.contains("/data")
+        }
+    }
+}
+
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.scenePhase) private var scenePhase
+    @State private var selectedTab: AppTab = .flash
     @State private var showFirmwarePicker = false
     @State private var showThemePicker = false
     @State private var activeModal: ConfirmModalData?
 
+    private var guardedTabSelection: Binding<AppTab> {
+        Binding(
+            get: { selectedTab },
+            set: { target in
+                guard target != selectedTab else { return }
+                if model.flashing || model.themeBusy {
+                    let taskName = model.flashing ? "固件刷写" : "主题传输"
+                    withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                        activeModal = ConfirmModalData(
+                            icon: "exclamationmark.triangle.fill",
+                            accentColor: Palette.amber,
+                            title: "\(taskName)进行中，确定切换页面？",
+                            message: "切换页面不会中断后台传输，但建议留在当前页实时观察进度。",
+                            confirmTitle: "仍然切换",
+                            cancelTitle: "留在当前页"
+                        ) {
+                            selectedTab = target
+                        }
+                    }
+                    return
+                }
+                selectedTab = target
+            }
+        )
+    }
+
     var body: some View {
         ZStack {
             Palette.background.ignoresSafeArea()
-            ScrollView {
-                VStack(spacing: 14) {
-                    HeaderCard()
-                    ConnectionCard(activeModal: $activeModal)
-                    WifiCard()
-                    OtaCard(showFirmwarePicker: $showFirmwarePicker, activeModal: $activeModal)
-                    ThemeCard(showThemePicker: $showThemePicker, activeModal: $activeModal)
-                    LogCard()
-                    Text("协议移植自 miosflasher_v1.7.1.apk (com.mios.flasher) · 仅用于自车仪表固件/主题维护")
-                        .font(.system(size: 10))
-                        .foregroundColor(Palette.muted)
-                        .multilineTextAlignment(.center)
-                        .padding(.top, 4)
+            VStack(spacing: 0) {
+                StickyStatusBar(selectedTab: selectedTab) {
+                    if !model.flashing && !model.themeBusy {
+                        selectedTab = .flash
+                    }
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 16)
+                Rectangle()
+                    .fill(
+                        LinearGradient(
+                            colors: [Palette.blue.opacity(0.65), Palette.cyan.opacity(0.35), Palette.stroke],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+                    .frame(height: 1)
+
+                TabView(selection: guardedTabSelection) {
+                    ScrollView {
+                        VStack(spacing: 14) {
+                            if let interrupted = model.interruptedFlash {
+                                InterruptedFlashBanner(journal: interrupted) {
+                                    model.dismissInterruptedFlash()
+                                }
+                            }
+                            ConnectionCard(activeModal: $activeModal)
+                            WifiCard()
+                            OtaCard(showFirmwarePicker: $showFirmwarePicker, activeModal: $activeModal)
+                            Text("协议移植自 miosflasher_v1.7.1.apk (com.mios.flasher) · 仅用于自车仪表固件/主题维护")
+                                .font(.system(size: 10))
+                                .foregroundColor(Palette.muted)
+                                .multilineTextAlignment(.center)
+                                .padding(.top, 4)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 14)
+                    }
+                    .tag(AppTab.flash)
+                    .tabItem {
+                        Label("刷机", systemImage: "bolt.horizontal.circle")
+                    }
+
+                    ScrollView {
+                        VStack(spacing: 14) {
+                            ThemeCard(showThemePicker: $showThemePicker, activeModal: $activeModal)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 14)
+                    }
+                    .tag(AppTab.themes)
+                    .tabItem {
+                        Label("主题", systemImage: "paintpalette.fill")
+                    }
+
+                    LogScreen()
+                        .tag(AppTab.logs)
+                        .tabItem {
+                            Label("日志", systemImage: "text.alignleft")
+                        }
+                }
+                .accentColor(Palette.blue)
             }
 
             ConfirmModalHost(modal: $activeModal)
@@ -240,61 +337,124 @@ struct ContentView: View {
         }
         .onOpenURL { url in
             switch url.pathExtension.lowercased() {
-            case "ntm": model.pickThemeFile(url: url)
-            case "bin": model.pickFirmwareFile(url: url)
-            default: model.log("[ERR] 不支持的文件类型: \(url.lastPathComponent)")
+            case "ntm":
+                model.pickThemeFile(url: url)
+                if !model.flashing && !model.themeBusy { selectedTab = .themes }
+            case "bin":
+                model.pickFirmwareFile(url: url)
+                if !model.flashing && !model.themeBusy { selectedTab = .flash }
+            default:
+                model.log("[ERR] 不支持的文件类型: \(url.lastPathComponent)")
             }
         }
     }
 }
 
-// MARK: - Header
+// MARK: - Sticky Top Status Bar
 
-struct HeaderCard: View {
+struct StickyStatusBar: View {
     @EnvironmentObject private var model: AppModel
+    let selectedTab: AppTab
+    let onGoFlash: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 8) {
                 Image(systemName: "bolt.horizontal.circle.fill")
-                    .font(.system(size: 24))
+                    .font(.system(size: 20))
                     .foregroundColor(Palette.blue)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("MIOS Flasher · iOS")
-                        .font(.system(size: 17, weight: .heavy))
+                        .font(.system(size: 15, weight: .heavy))
                         .foregroundColor(Palette.text)
-                    Text("九号 TFT 2.5.15「米系」固件 / 主题刷写器")
-                        .font(.system(size: 11))
+                    Text("九号 TFT 2.5.15 固件 / 主题刷写器")
+                        .font(.system(size: 10))
                         .foregroundColor(Palette.muted)
                 }
                 Spacer()
+                if selectedTab != .flash && !model.wifiState.isConnected && !model.flashing {
+                    Button(action: onGoFlash) {
+                        HStack(spacing: 3) {
+                            Image(systemName: "antenna.radiowaves.left.and.right")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text("去连接")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundColor(Palette.blue)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Palette.blue.opacity(0.14)))
+                        .overlay(Capsule().stroke(Palette.blue.opacity(0.35), lineWidth: 0.8))
+                    }
+                    .buttonStyle(.plain)
+                }
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    Pill(text: "v1.7.1 iOS", color: Palette.blue)
+                    Pill(text: "v1.7.1", color: Palette.blue)
                     Pill(text: model.buildLabel, color: Palette.muted)
-                    Pill(text: model.bluetoothReady ? "蓝牙已就绪" : "蓝牙未就绪",
-                         color: model.bluetoothReady ? Palette.green : Palette.amber)
-                    if model.authenticated {
-                        Pill(text: "已认证", color: Palette.green)
-                    }
+                    Pill(text: model.authenticated ? "蓝牙已认证" : (model.bluetoothReady ? "蓝牙就绪" : "蓝牙未开"),
+                         color: model.authenticated ? Palette.green : (model.bluetoothReady ? Palette.blue : Palette.amber))
                     if let rtt = model.wifiState.rttMs {
-                        Pill(text: "Wi-Fi 已通 · \(rtt) ms", color: Palette.green)
+                        Pill(text: "Wi-Fi \(rtt)ms", color: Palette.green)
+                    } else if !model.tftIP.isEmpty {
+                        Pill(text: "IP \(model.tftIP)", color: Palette.muted)
                     }
                     if model.flashing {
-                        Pill(text: "刷机进行中", color: Palette.amber)
+                        Pill(text: "刷机中", color: Palette.amber)
+                    } else if model.themeBusy {
+                        Pill(text: "主题通信中", color: Palette.amber)
                     }
                 }
             }
         }
-        .padding(14)
+        .padding(.horizontal, 14)
+        .padding(.top, 8)
+        .padding(.bottom, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 16)
-                .fill(LinearGradient(colors: [Color(red: 0.10, green: 0.16, blue: 0.28), Palette.card],
-                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+            LinearGradient(
+                colors: [Color(red: 0.08, green: 0.13, blue: 0.23), Palette.card],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .ignoresSafeArea(edges: .top)
         )
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Palette.stroke, lineWidth: 1))
+    }
+}
+
+struct InterruptedFlashBanner: View {
+    let journal: OperationJournal
+    let onDismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.shield.fill")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(Palette.amber)
+                Text("上次刷机未正常结束（中断守卫）")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(Palette.amber)
+                Spacer()
+                Button("已知晓", action: onDismiss)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(Palette.text)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(Color.white.opacity(0.10)))
+                    .buttonStyle(.plain)
+            }
+            Text("记录：\(journal.firmwareLabel)\(journal.isForced ? "（强刷）" : "") -> \(journal.targetEndpoint) · 中断阶段：\(journal.phase)。本工具不会自动继续写入；请保持通电，先重新连接核对版本与热点连通性，确认无误后再手动重新开始（车机支持 BEGIN 断点续传）。")
+                .font(.system(size: 11))
+                .foregroundColor(Palette.text.opacity(0.92))
+                .lineSpacing(2.5)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Palette.amber.opacity(0.13)))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Palette.amber.opacity(0.45), lineWidth: 1))
     }
 }
 
@@ -711,7 +871,7 @@ struct OtaCard: View {
             VStack(spacing: 6) {
                 ForEach(model.availableFirmwareChoices) { choice in
                     Button {
-                        model.firmwareChoice = choice
+                        model.selectFirmwareChoice(choice)
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: model.firmwareChoice == choice ? "largecircle.fill.circle" : "circle")
@@ -740,10 +900,70 @@ struct OtaCard: View {
                     model.log("正在打开系统文件选择器…")
                     showFirmwarePicker = true
                 }
-                ActionButton(title: "校验固件包", icon: "checkmark.shield") { model.inspectFirmware() }
+                ActionButton(title: model.forceFlashActive ? "计算强刷 MD5" : "校验固件包",
+                             icon: "checkmark.shield") { model.inspectFirmware() }
             }
 
             LocalFileList(ext: "bin", asTheme: false)
+
+            if model.canForceFlash {
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle(isOn: Binding(
+                        get: { model.forceFlashEnabled },
+                        set: { model.setForceFlashEnabled($0) }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "bolt.shield.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(model.forceFlashEnabled ? Palette.red : Palette.amber)
+                                Text("强刷本地 .bin（跳过 D2X5 / 分区校验）")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundColor(model.forceFlashEnabled ? Palette.red : Palette.text)
+                            }
+                            Text("仅用于加密底包或自定义测试包；刷写前需等待 10 秒倒计时免责确认。")
+                                .font(.system(size: 10))
+                                .foregroundColor(Palette.muted)
+                        }
+                    }
+                    .tint(Palette.red)
+                    .disabled(model.flashing)
+                }
+                .padding(9)
+                .background(RoundedRectangle(cornerRadius: 10).fill(model.forceFlashEnabled ? Palette.red.opacity(0.10) : Palette.subCard))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(model.forceFlashEnabled ? Palette.red.opacity(0.45) : Palette.stroke, lineWidth: 1))
+            }
+
+            switch model.flashSpacePreflight {
+            case .ok(let summary):
+                HStack(spacing: 6) {
+                    Image(systemName: "externaldrive.badge.checkmark")
+                        .font(.system(size: 11))
+                        .foregroundColor(Palette.green)
+                    Text("刷前存储预检：\(summary)")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(Palette.green)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Palette.green.opacity(0.10)))
+            case .warning(let summary, _):
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "externaldrive.badge.exclamationmark")
+                        .font(.system(size: 11))
+                        .foregroundColor(Palette.amber)
+                        .padding(.top, 1)
+                    Text("刷前存储提醒：\(summary)")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(Palette.amber)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Palette.amber.opacity(0.12)))
+            case .unavailable:
+                EmptyView()
+            }
 
             KeyValueRow(key: "当前包", value: choiceTitle)
             if model.flashStage.hasPrefix("校验通过") || model.flashStage.contains("刷机指令已完成") || model.flashStage.contains("刷机指令完成") {
@@ -779,24 +999,47 @@ struct OtaCard: View {
             FlashTelemetryPanel(live: model.flashLive, isFlashing: model.flashing)
 
             HStack(spacing: 8) {
-                ActionButton(title: model.flashing ? "刷机中..." : "开始刷机",
-                             icon: "arrow.down.circle", color: Palette.green, filled: true,
+                ActionButton(title: model.flashing ? "刷机中..." : (model.forceFlashActive ? "强制刷入本地 .bin" : "开始刷机"),
+                             icon: model.forceFlashActive ? "bolt.shield.fill" : "arrow.down.circle",
+                             color: model.forceFlashActive ? Palette.red : Palette.green,
+                             filled: true,
                              disabled: model.flashing || model.tftIP.isEmpty) {
+                    let useForce = model.forceFlashActive
+                    let fileSize = model.importedFirmwareData?.count ?? 0
                     withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
-                        activeModal = ConfirmModalData(
-                            icon: "exclamationmark.triangle.fill",
-                            accentColor: Palette.red,
-                            title: "确认刷入 TFT 固件？",
-                            message: "即将通过 Wi-Fi OTA 写入仪表固件，完成后仪表将自动重启。",
-                            details: [
-                                ConfirmModalDetail(key: "方案", value: model.firmwareChoice.title),
-                                ConfirmModalDetail(key: "固件包", value: choiceTitle, valueColor: Palette.blue),
-                                ConfirmModalDetail(key: "目标地址", value: "\(model.tftIP):\(model.tftPort)")
-                            ],
-                            warning: "刷写期间请保持仪表持续供电，切勿断电、锁车或远离车机热点。",
-                            confirmTitle: "开始刷机"
-                        ) {
-                            model.startFlash()
+                        if useForce {
+                            activeModal = ConfirmModalData(
+                                icon: "bolt.shield.fill",
+                                accentColor: Palette.red,
+                                title: "高风险：强制刷入未校验 .bin？",
+                                message: FirmwareValidator.forceFlashDisclaimer(fileName: choiceTitle, size: fileSize),
+                                details: [
+                                    ConfirmModalDetail(key: "模式", value: "强制刷入（跳过 D2X5/分区校验）", valueColor: Palette.red),
+                                    ConfirmModalDetail(key: "固件包", value: "\(choiceTitle) (\(fileSize) B)", valueColor: Palette.amber),
+                                    ConfirmModalDetail(key: "目标地址", value: "\(model.tftIP):\(model.tftPort)")
+                                ],
+                                warning: "请等待 10 秒倒计时结束并确认文件来源可靠、已备好原厂 2.5.15 回滚包；风险自担。",
+                                confirmTitle: "确认强制刷入",
+                                countdownSeconds: FirmwareValidator.forceFlashWaitSeconds
+                            ) {
+                                model.startFlash(force: true)
+                            }
+                        } else {
+                            activeModal = ConfirmModalData(
+                                icon: "exclamationmark.triangle.fill",
+                                accentColor: Palette.red,
+                                title: "确认刷入 TFT 固件？",
+                                message: "即将通过 Wi-Fi OTA 写入仪表固件，完成后仪表将自动重启。",
+                                details: [
+                                    ConfirmModalDetail(key: "方案", value: model.firmwareChoice.title),
+                                    ConfirmModalDetail(key: "固件包", value: choiceTitle, valueColor: Palette.blue),
+                                    ConfirmModalDetail(key: "目标地址", value: "\(model.tftIP):\(model.tftPort)")
+                                ],
+                                warning: "刷写期间请保持仪表持续供电，切勿断电、锁车或远离车机热点。",
+                                confirmTitle: "开始刷机"
+                            ) {
+                                model.startFlash(force: false)
+                            }
                         }
                     }
                 }
@@ -1087,10 +1330,26 @@ struct ThemeCard: View {
 
             VStack(spacing: 8) {
                 ForEach(AppModel.availableBuiltinThemes) { theme in
-                    ActionButton(title: "上传内置 \(theme.title)", icon: "paintpalette",
-                                 color: themeColor(theme),
-                                 filled: false, disabled: model.themeBusy) {
-                        model.uploadTheme(builtinTheme: theme)
+                    HStack(spacing: 6) {
+                        ActionButton(title: "一键启用 \(theme.title)", icon: "bolt.fill",
+                                     color: themeColor(theme),
+                                     filled: false, disabled: model.themeBusy || model.tftIP.isEmpty) {
+                            model.uploadTheme(builtinTheme: theme, parkToBuiltinFirst: true)
+                        }
+                        Button {
+                            model.uploadTheme(builtinTheme: theme, parkToBuiltinFirst: false)
+                        } label: {
+                            Text("直传")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(Palette.muted)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .background(RoundedRectangle(cornerRadius: 9).fill(Palette.subCard))
+                                .overlay(RoundedRectangle(cornerRadius: 9).stroke(Palette.stroke, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(model.themeBusy || model.tftIP.isEmpty)
+                        .opacity((model.themeBusy || model.tftIP.isEmpty) ? 0.45 : 1)
                     }
                 }
                 if AppModel.availableBuiltinThemes.isEmpty {
@@ -1102,17 +1361,24 @@ struct ThemeCard: View {
                         model.log("正在打开系统文件选择器…")
                         showThemePicker = true
                     }
-                    ActionButton(title: model.importedThemeName == nil ? "上传本地主题" : "上传: \(model.importedThemeName!)",
-                                 icon: "square.and.arrow.up", color: Palette.green, filled: true,
-                                 disabled: model.themeBusy || model.importedThemeData == nil) {
-                        model.uploadTheme()
+                    ActionButton(title: model.importedThemeName == nil ? "一键启用本地主题" : "一键启用: \(model.importedThemeName!)",
+                                 icon: "bolt.fill", color: Palette.green, filled: true,
+                                 disabled: model.themeBusy || model.importedThemeData == nil || model.tftIP.isEmpty) {
+                        model.uploadTheme(parkToBuiltinFirst: true)
+                    }
+                }
+                if model.importedThemeData != nil {
+                    ActionButton(title: "仅直传本地主题（不先切内置）",
+                                 icon: "square.and.arrow.up", color: Palette.blue, filled: false,
+                                 disabled: model.themeBusy || model.tftIP.isEmpty) {
+                        model.uploadTheme(parkToBuiltinFirst: false)
                     }
                 }
             }
 
             LocalFileList(ext: "ntm", asTheme: true)
 
-            Text("· v1.7.1 已内置新版 小米澎湃 OS·光域（置顶，含赛道测速 + 跳过开机动画）/ EVA 战术蜂窝 / BMW iDrive 8 / KTM；旧槽位不会自动覆盖，请先切回内置或删除旧槽位")
+            Text("· 「一键启用」会自动完成：切回内置默认主题 → 上传 .ntm → 激活槽位 → 目录核对；若需手动控制槽位可使用右侧「直传」")
                 .font(.system(size: 10))
                 .foregroundColor(Palette.muted)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1184,42 +1450,127 @@ struct ThemeProgressPanel: View {
     }
 }
 
-// MARK: - Card 5: log
+// MARK: - Tab 3: Log Screen (with search & level filters)
 
-struct LogCard: View {
+struct LogScreen: View {
     @EnvironmentObject private var model: AppModel
+    @State private var searchText = ""
+    @State private var selectedFilter: LogFilter = .all
+
+    private var filteredLogs: [(offset: Int, text: String)] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return model.logs.enumerated().compactMap { index, line in
+            guard selectedFilter.matches(line) else { return nil }
+            if !query.isEmpty && !line.lowercased().contains(query) { return nil }
+            return (index, line)
+        }
+    }
 
     var body: some View {
-        CardContainer(title: "⑤ 运行日志", subtitle: "共 \(model.logs.count) 条") {
+        VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 12))
+                        .foregroundColor(Palette.muted)
+                    TextField("搜索关键词（如 status=、MD5、16869）", text: $searchText)
+                        .font(.system(size: 12))
+                        .foregroundColor(Palette.text)
+                        .autocapitalization(.none)
+                        .disableAutocorrection(true)
+                    if !searchText.isEmpty {
+                        Button {
+                            searchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundColor(Palette.muted)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Palette.card))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Palette.stroke, lineWidth: 1))
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(LogFilter.allCases) { filter in
+                        let active = selectedFilter == filter
+                        Button {
+                            selectedFilter = filter
+                        } label: {
+                            Text(filter.rawValue)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(active ? Palette.background : Palette.text)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Capsule().fill(active ? Palette.blue : Palette.card))
+                                .overlay(Capsule().stroke(active ? Palette.blue : Palette.stroke, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Spacer(minLength: 4)
+                    Text("显示 \(filteredLogs.count) / \(model.logs.count) 条")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundColor(Palette.muted)
+                }
+            }
+
             ScrollViewReader { proxy in
                 HStack(spacing: 8) {
-                    ActionButton(title: "复制全部", icon: "doc.on.doc", color: Palette.muted) {
-                        UIPasteboard.general.string = model.logs.joined(separator: "\n")
+                    ActionButton(title: filteredLogs.count == model.logs.count ? "复制全部" : "复制筛选(\(filteredLogs.count))",
+                                 icon: "doc.on.doc", color: Palette.muted,
+                                 disabled: filteredLogs.isEmpty) {
+                        UIPasteboard.general.string = filteredLogs.map(\.text).joined(separator: "\n")
                     }
                     ActionButton(title: "最新底部", icon: "arrow.down.to.line", color: Palette.blue,
-                                 disabled: model.logs.isEmpty) {
-                        if let last = model.logs.indices.last {
-                            proxy.scrollTo(last, anchor: .bottom)
+                                 disabled: filteredLogs.isEmpty) {
+                        if let last = filteredLogs.last {
+                            proxy.scrollTo(last.offset, anchor: .bottom)
                         }
                     }
-                    ActionButton(title: "清空", icon: "trash", color: Palette.muted) { model.clearLog() }
+                    ActionButton(title: "清空", icon: "trash", color: Palette.red,
+                                 disabled: model.logs.isEmpty) { model.clearLog() }
                 }
+
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(Array(model.logs.enumerated()), id: \.offset) { item in
-                            Text(item.element)
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundColor(item.element.contains("[ERR]") ? Palette.red : Palette.logText)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .id(item.offset)
+                    LazyVStack(alignment: .leading, spacing: 3) {
+                        if filteredLogs.isEmpty {
+                            Text(model.logs.isEmpty ? "暂无运行日志" : "没有匹配当前筛选条件的日志")
+                                .font(.system(size: 11))
+                                .foregroundColor(Palette.muted)
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .padding(.top, 24)
+                        } else {
+                            ForEach(filteredLogs, id: \.offset) { item in
+                                Text(item.text)
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundColor(logColor(item.text))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .textSelection(.enabled)
+                                    .id(item.offset)
+                            }
                         }
                     }
+                    .padding(10)
                 }
-                .frame(height: 180)
-                .padding(8)
-                .background(RoundedRectangle(cornerRadius: 9).fill(Palette.logBg))
-                .overlay(RoundedRectangle(cornerRadius: 9).stroke(Palette.stroke, lineWidth: 1))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(RoundedRectangle(cornerRadius: 12).fill(Palette.logBg))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Palette.stroke, lineWidth: 1))
             }
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(Palette.background)
+    }
+
+    private func logColor(_ line: String) -> Color {
+        if line.contains("[ERR]") { return Palette.red }
+        if line.contains("[WARN]") { return Palette.amber }
+        if line.contains("完成") || line.contains("通过") || line.contains("已就绪") { return Palette.green }
+        return Palette.logText
     }
 }

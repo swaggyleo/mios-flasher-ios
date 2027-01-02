@@ -221,12 +221,26 @@ final class AppModel: ObservableObject {
     @Published var firmwareChoice: FirmwareChoice = AppModel.hasBundledMios ? .mios : .custom
     @Published var importedFirmwareName: String?
     @Published var importedFirmwareData: [UInt8]?
+    @Published var forceFlashEnabled = false
+    @Published var interruptedFlash: OperationJournal?
     @Published var flashStage = "状态: 待命"
     @Published var flashProgress: Double = 0
     @Published var flashStats = "进度: 0% | 速率: - | 剩余: -"
     @Published var flashing = false
     /// 刷机高频遥测独立对象（不通过 AppModel 广播，防止整页重绘卡死）。
     let flashLive = FlashLiveState()
+
+    var canForceFlash: Bool {
+        firmwareChoice == .custom && importedFirmwareData != nil
+    }
+
+    var forceFlashActive: Bool {
+        forceFlashEnabled && canForceFlash
+    }
+
+    var flashSpacePreflight: FlashSpacePreflight {
+        FlashSpacePreflight.evaluate(storage)
+    }
 
     // MARK: Themes
     @Published var storage: MthClient.Storage?
@@ -321,7 +335,11 @@ final class AppModel: ObservableObject {
         }
         session.start()
         savedKeyCount = keyStore.count()
+        interruptedFlash = OperationJournalStore.shared.loadInterrupted()
         log("miosflasher iOS v1.7.1 初始化完成")
+        if let interrupted = interruptedFlash {
+            log("[WARN] 检测到上次刷机未正常结束: \(interrupted.firmwareLabel) -> \(interrupted.targetEndpoint)（阶段: \(interrupted.phase)），请先只读核对车机状态")
+        }
         log(AppModel.hasBundledMios
             ? "内置固件 #1: mios-tft.bin (\(AppModel.miosAsset.expectedSize) B)"
             : "未内置 mios-tft.bin，请从本地导入固件")
@@ -767,12 +785,13 @@ final class AppModel: ObservableObject {
             importedFirmwareData = data
             importedFirmwareName = url.lastPathComponent
             firmwareChoice = .custom
+            forceFlashEnabled = false
             if data.count >= 4, Array(data[0..<4]) == Array("D2X5".utf8) {
                 let message = "已载入本地固件 \(url.lastPathComponent) (\(data.count) B)"
                 log(message)
                 notice = message
             } else {
-                let message = "已载入 \(url.lastPathComponent) (\(data.count) B)，但不是明文 D2X5 包，刷写前请先点「校验固件包」"
+                let message = "已载入 \(url.lastPathComponent) (\(data.count) B)，非明文 D2X5 包；如需刷入加密/测试包，可开启「强刷本地 .bin」并完成倒计时确认"
                 log(message)
                 notice = message
             }
@@ -814,20 +833,55 @@ final class AppModel: ObservableObject {
         return data
     }
 
+    func selectFirmwareChoice(_ choice: FirmwareChoice) {
+        firmwareChoice = choice
+        if choice != .custom {
+            forceFlashEnabled = false
+        }
+    }
+
+    func setForceFlashEnabled(_ enabled: Bool) {
+        guard !enabled || canForceFlash else {
+            forceFlashEnabled = false
+            notice = "请先导入本地自定义 .bin 固件，再开启强制刷入"
+            return
+        }
+        forceFlashEnabled = enabled
+        if enabled {
+            log("[WARN] 已开启本地 .bin 强制刷入模式：将跳过 D2X5 头与分区结构校验，刷写前需 10 秒倒计时确认")
+        } else {
+            log("已关闭强制刷入模式，恢复完整 D2X5 四分区校验")
+        }
+    }
+
+    func dismissInterruptedFlash() {
+        OperationJournalStore.shared.clear()
+        interruptedFlash = nil
+        log("已清除上次中断刷机的提醒记录")
+    }
+
     /// Parses + fully validates the selected firmware package and dumps the
     /// partition table into the log, exactly like the Android 固件包生态链 check.
     func inspectFirmware() {
         let choice = firmwareChoice
-        flashStage = "状态: 正在解析并校验固件包..."
+        let force = forceFlashActive
+        flashStage = force ? "状态: 正在计算强刷包 MD5..." : "状态: 正在解析并校验固件包..."
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 let (data, label) = try self.loadFirmware(choice)
-                let info = try FirmwareValidator.validate(data)
+                let info = force
+                    ? try FirmwareValidator.forceValidate(data)
+                    : try FirmwareValidator.validate(data)
                 let partitionLines = info.partitions.map { "\($0.name): \($0.size) B, md5=\(Hex.encode($0.md5))" }
                 self.ui {
-                    self.flashStage = "校验通过: \(label) | 版本 \(info.versionLabel) | \(info.totalBytes) B"
-                    self.log("固件包校验通过: \(label), fwVer=\(info.firmwareVersion), 总长 \(info.totalBytes) B")
-                    for line in partitionLines { self.log("  · \(line)") }
+                    if info.isForced {
+                        self.flashStage = "校验通过（强刷模式）: \(label) | \(info.totalBytes) B | MD5 \(Hex.encode(Array(info.md5[0..<6])))..."
+                        self.log("[WARN] 强刷包基础检查通过: \(label), 总长 \(info.totalBytes) B, MD5=\(Hex.encode(info.md5))（已跳过 D2X5/分区校验）")
+                    } else {
+                        self.flashStage = "校验通过: \(label) | 版本 \(info.versionLabel) | \(info.totalBytes) B"
+                        self.log("固件包校验通过: \(label), fwVer=\(info.firmwareVersion), 总长 \(info.totalBytes) B")
+                        for line in partitionLines { self.log("  · \(line)") }
+                    }
                 }
             } catch {
                 self.ui {
@@ -838,7 +892,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func startFlash() {
+    func startFlash(force: Bool = false) {
         guard !busy, !flashing, !themeBusy else {
             log("[ERR] 当前有任务正在进行中，请稍候")
             return
@@ -850,33 +904,60 @@ final class AppModel: ObservableObject {
         }
         let port = UInt16(tftPort.trimmingCharacters(in: .whitespaces)) ?? 16868
         let choice = firmwareChoice
+        let useForce = force && canForceFlash
         let endpoint = "\(host):\(port)"
         invalidateStorage()
         storageNote = "固件操作结束后请重新查询"
         flashing = true
         flashProgress = 0
-        flashStage = "状态: 正在校验固件包..."
+        flashStage = useForce ? "状态: 正在准备强刷固件包..." : "状态: 正在校验固件包..."
         flashLive.telemetry = FlashTelemetry(
             phase: .validating,
             fraction: 0,
-            stageText: "正在校验固件包与分区 MD5...",
+            stageText: useForce ? "强刷模式：计算整包 MD5 并执行刷前预检..." : "正在校验固件包与分区 MD5...",
             firmwareLabel: choice.shortTitle,
             targetEndpoint: endpoint
         )
         UIApplication.shared.isIdleTimerDisabled = true
         let token = CancelToken()
         flashToken = token
-        log("开始刷机: \(choice.shortTitle) -> \(endpoint)")
+        log("开始刷机\(useForce ? "（强刷模式）" : ""): \(choice.shortTitle) -> \(endpoint)")
 
         DispatchQueue.global(qos: .userInitiated).async {
             let link = TcpOtaLink(host: host, port: port)
             var lastUiPush: TimeInterval = 0
+            var journalArmed = false
             do {
                 let (data, label) = try self.loadFirmware(choice)
-                let info = try FirmwareValidator.validate(data)
+                let info = useForce
+                    ? try FirmwareValidator.forceValidate(data)
+                    : try FirmwareValidator.validate(data)
                 let totalPackets = (data.count + TftOtaSession.chunkSize - 1) / TftOtaSession.chunkSize
+
+                // 刷前轻量 /data 空间预检（仅在 16869 可达时提示，绝不阻塞原厂 2.5.15 固件刷入）
+                if let preflightClient = try? self.openThemeChannel(host: host, probeTimeout: 0.45) {
+                    let mth = MthClient(channel: preflightClient)
+                    let preStorage = try? mth.storageInfo()
+                    mth.close()
+                    let preflight = FlashSpacePreflight.evaluate(preStorage)
+                    switch preflight {
+                    case .ok(let summary):
+                        self.ui {
+                            if let preStorage { self.storage = preStorage }
+                            self.log("[预检] \(summary)")
+                        }
+                    case .warning(let summary, _):
+                        self.ui {
+                            if let preStorage { self.storage = preStorage }
+                            self.log("[WARN] [预检] \(summary)")
+                        }
+                    case .unavailable:
+                        break
+                    }
+                }
+
                 self.ui {
-                    self.log("固件校验通过: \(label) | \(info.versionLabel) | \(info.totalBytes) B | MD5 \(Hex.encode(Array(info.md5[0..<6])))")
+                    self.log("固件校验通过\(useForce ? "（强刷）" : ""): \(label) | \(info.versionLabel) | \(info.totalBytes) B | MD5 \(Hex.encode(Array(info.md5[0..<6])))")
                     self.flashLive.telemetry.phase = .connecting
                     self.flashLive.telemetry.firmwareLabel = label
                     self.flashLive.telemetry.totalBytes = info.totalBytes
@@ -884,17 +965,30 @@ final class AppModel: ObservableObject {
                     self.flashLive.telemetry.stageText = "正在连接车机 \(endpoint)..."
                 }
                 try link.open(timeout: 4.5)
+                OperationJournalStore.shared.save(OperationJournal(
+                    firmwareLabel: label,
+                    targetEndpoint: endpoint,
+                    totalBytes: info.totalBytes,
+                    isForced: useForce,
+                    phase: "BEGIN 握手"
+                ))
+                journalArmed = true
+                self.ui { self.interruptedFlash = nil }
+
                 let session = TftOtaSession(link: link, firmware: data, packageInfo: info)
                 try session.run(stage: { message in
                     let phase: FlashPhase
                     if message.contains("CRC") && message.contains("等待车机校验") {
                         phase = .verifying
+                        OperationJournalStore.shared.updatePhase("CRC/MD5 校验")
                     } else if message.contains("RESET") {
                         phase = .rebooting
+                        OperationJournalStore.shared.updatePhase("发送 RESET 重启")
                     } else if message.contains("刷机指令已完成") {
                         phase = .completed
                     } else if message.contains("BEGIN 握手成功") || message.contains("重传") {
                         phase = .transferring
+                        OperationJournalStore.shared.updatePhase("写入分包中")
                     } else {
                         phase = .connecting
                     }
@@ -934,10 +1028,12 @@ final class AppModel: ObservableObject {
                     }
                 }, isCancelled: { token.isCancelled })
                 link.close()
+                OperationJournalStore.shared.markCompleted()
                 self.ui {
                     UIApplication.shared.isIdleTimerDisabled = false
                     self.flashing = false
                     self.flashProgress = 1
+                    self.interruptedFlash = nil
                     self.flashStage = "状态: 刷机指令已完成，等待仪表写入并重启（30-60 秒）"
                     var t = self.flashLive.telemetry
                     t.phase = .completed
@@ -950,9 +1046,15 @@ final class AppModel: ObservableObject {
                 }
             } catch {
                 link.close()
+                if journalArmed {
+                    OperationJournalStore.shared.updatePhase("中途失败: \(error.localizedDescription)")
+                }
                 self.ui {
                     UIApplication.shared.isIdleTimerDisabled = false
                     self.flashing = false
+                    if journalArmed {
+                        self.interruptedFlash = OperationJournalStore.shared.loadInterrupted()
+                    }
                     self.flashStage = "状态: 刷机失败 - \(error.localizedDescription)"
                     var t = self.flashLive.telemetry
                     t.phase = .failed
@@ -1287,16 +1389,16 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func uploadTheme(builtinTheme: BuiltinTheme? = nil) {
+    func uploadTheme(builtinTheme: BuiltinTheme? = nil, parkToBuiltinFirst: Bool = false) {
         let host = tftIP.trimmingCharacters(in: .whitespaces)
         guard !host.isEmpty, !flashing, !themeBusy else { return }
         invalidateStorage()
         storageNote = "主题变动后请重新查询容量"
         themeBusy = true
         themeProgress = 0
-        themeStage = "正在准备主题包..."
+        themeStage = parkToBuiltinFirst ? "一键启用：正在校验主题包..." : "正在准备主题包..."
         themeLive.progress = 0
-        themeLive.stage = "正在准备主题包..."
+        themeLive.stage = themeStage
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 let data: [UInt8]
@@ -1318,6 +1420,43 @@ final class AppModel: ObservableObject {
                 self.ui { self.log("主题包校验通过: \(package.displayLabel) | \(package.totalBytes) B | CRC 0x\(String(format: "%08X", package.fullCrc32))") }
                 let client = try self.makeThemeClient(host: host)
                 defer { client.close() }
+
+                if parkToBuiltinFirst {
+                    self.ui {
+                        self.themeStage = "一键启用 1/3：检查当前槽位..."
+                        self.themeLive.stage = self.themeStage
+                    }
+                    let current = try client.catalog()
+                    if current.activeSlot != MthClient.builtinSlot {
+                        self.ui {
+                            self.themeStage = "一键启用 1/3：先切回内置默认主题..."
+                            self.themeLive.stage = self.themeStage
+                            self.log("[一键启用] 当前激活槽位 #\(current.activeSlot)，先自动切回内置默认主题")
+                        }
+                        do {
+                            _ = try client.select(slot: MthClient.builtinSlot,
+                                                  expectedSeq: current.seq,
+                                                  expectedCrc: 0,
+                                                  enforceIdentity: false,
+                                                  timeout: 4.0)
+                        } catch let status as MthStatusError {
+                            throw status
+                        } catch {
+                            Thread.sleep(forTimeInterval: 0.35)
+                            if let check = try? client.catalog(), check.activeSlot == MthClient.builtinSlot {
+                                self.ui { self.log("[一键启用] 目录核对确认已切回内置默认主题") }
+                            } else {
+                                throw error
+                            }
+                        }
+                        Thread.sleep(forTimeInterval: 0.35)
+                    }
+                    self.ui {
+                        self.themeStage = "一键启用 2/3：正在上传并激活 \(label)..."
+                        self.themeLive.stage = self.themeStage
+                    }
+                }
+
                 var lastProgressTick: TimeInterval = 0
                 let slot = try client.upload(package, data: data, autoActivate: true) { offset, total, message in
                     let now = ProcessInfo.processInfo.systemUptime
@@ -1329,6 +1468,13 @@ final class AppModel: ObservableObject {
                         self.themeLive.stage = "\(message)"
                     }
                 }
+                if parkToBuiltinFirst {
+                    self.ui {
+                        self.themeStage = "一键启用 3/3：核对车机目录与激活槽位..."
+                        self.themeLive.stage = self.themeStage
+                    }
+                    Thread.sleep(forTimeInterval: 0.35)
+                }
                 let catalog = try client.catalog()
                 let matched = catalog.slots.contains { $0.used && $0.slot == slot && $0.crc32 == package.fullCrc32 }
                 self.ui {
@@ -1339,22 +1485,24 @@ final class AppModel: ObservableObject {
                     if catalog.activeSlot != slot || !matched {
                         doneText = "上传后目录核验不一致 (激活 #\(catalog.activeSlot), 期望 #\(slot))"
                     } else {
-                        doneText = "主题切换成功: \(label) -> 槽位 #\(slot)"
+                        doneText = parkToBuiltinFirst
+                            ? "一键启用成功: \(label) -> 槽位 #\(slot)"
+                            : "主题切换成功: \(label) -> 槽位 #\(slot)"
                     }
                     self.themeStage = doneText
                     self.themeLive.stage = doneText
                     self.catalog = catalog
                     self.triggerHaptic(.success)
-                    self.log("主题上传完成: \(label) -> 槽位 #\(slot)")
+                    self.log("\(parkToBuiltinFirst ? "[一键启用]" : "主题上传")完成: \(label) -> 槽位 #\(slot)")
                 }
             } catch {
                 self.ui {
                     self.themeBusy = false
-                    let failText = "主题上传失败: \(error.localizedDescription)"
+                    let failText = "\(parkToBuiltinFirst ? "一键启用" : "主题上传")失败: \(error.localizedDescription)"
                     self.themeStage = failText
                     self.themeLive.stage = failText
                     self.triggerHaptic(.error)
-                    self.log("[ERR] 主题上传失败: \(error.localizedDescription)")
+                    self.log("[ERR] \(failText)")
                 }
             }
         }

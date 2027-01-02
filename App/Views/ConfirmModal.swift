@@ -17,6 +17,7 @@ struct ConfirmModalData: Identifiable {
     let warning: String?
     let confirmTitle: String
     let cancelTitle: String
+    let countdownSeconds: Int
     let onConfirm: () -> Void
 
     init(
@@ -28,6 +29,7 @@ struct ConfirmModalData: Identifiable {
         warning: String? = nil,
         confirmTitle: String,
         cancelTitle: String = "取消",
+        countdownSeconds: Int = 0,
         onConfirm: @escaping () -> Void
     ) {
         self.icon = icon
@@ -38,16 +40,42 @@ struct ConfirmModalData: Identifiable {
         self.warning = warning
         self.confirmTitle = confirmTitle
         self.cancelTitle = cancelTitle
+        self.countdownSeconds = max(0, countdownSeconds)
         self.onConfirm = onConfirm
     }
 }
 
 struct ConfirmModalHost: View {
     @Binding var modal: ConfirmModalData?
+    @State private var remainingSeconds = 0
+    @State private var countdownTask: Task<Void, Never>?
 
     private func dismiss() {
+        countdownTask?.cancel()
+        countdownTask = nil
+        remainingSeconds = 0
         withAnimation(.easeOut(duration: 0.16)) {
             modal = nil
+        }
+    }
+
+    private func startCountdownIfNeeded(for data: ConfirmModalData?) {
+        countdownTask?.cancel()
+        countdownTask = nil
+        guard let data, data.countdownSeconds > 0 else {
+            remainingSeconds = 0
+            return
+        }
+        remainingSeconds = data.countdownSeconds
+        let targetId = data.id
+        countdownTask = Task { @MainActor in
+            while !Task.isCancelled && remainingSeconds > 0 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if Task.isCancelled || modal?.id != targetId { return }
+                if remainingSeconds > 0 {
+                    remainingSeconds -= 1
+                }
+            }
         }
     }
 
@@ -64,6 +92,9 @@ struct ConfirmModalHost: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.94)))
                     .zIndex(2)
             }
+        }
+        .onChange(of: modal?.id) { _ in
+            startCountdownIfNeeded(for: modal)
         }
     }
 
@@ -174,22 +205,24 @@ struct ConfirmModalHost: View {
                     .buttonStyle(.plain)
 
                     Button {
+                        guard remainingSeconds == 0 else { return }
                         let action = data.onConfirm
                         dismiss()
                         action()
                     } label: {
-                        Text(data.confirmTitle)
+                        Text(remainingSeconds > 0 ? "\(data.confirmTitle) (\(remainingSeconds)s)" : data.confirmTitle)
                             .font(.system(size: 14, weight: .bold))
                             .foregroundColor(.white)
                             .frame(maxWidth: .infinity)
                             .frame(height: 44)
                             .background(
                                 RoundedRectangle(cornerRadius: 12)
-                                    .fill(data.accentColor)
+                                    .fill(remainingSeconds > 0 ? data.accentColor.opacity(0.45) : data.accentColor)
                             )
                             .contentShape(RoundedRectangle(cornerRadius: 12))
                     }
                     .buttonStyle(.plain)
+                    .disabled(remainingSeconds > 0)
                 }
             }
             .padding(20)
